@@ -597,3 +597,68 @@ def test_a_refusal_after_body_validation_is_cached_and_replayed(service, feed, o
     reuse = feed.post("/releases", {"ecosystem": "wren", "package": "z", "version": "2.0.0",
                                     "day": 0}, "k2")
     assert reuse[0] == 409 and reuse[1]["error"]["code"] == "idempotency_key_reuse"
+
+
+# ---- check order: permission and path ids before the body (§4) -------------------------
+
+MALFORMED = b"{"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/releases", MALFORMED),
+    ("/advisories", MALFORMED),
+    ("/yanks", MALFORMED),
+    ("/plans", MALFORMED),
+    ("/tokens", MALFORMED),
+    ("/deployments/nope/scans", MALFORMED),
+    ("/deployments/nope/changes", MALFORMED),
+    ("/advisories/nope/exploited", MALFORMED),
+])
+def test_a_malformed_body_does_not_preempt_permission(service, team, path, body):
+    """A team may not make any of these calls, so 403 comes before the body (§4)."""
+    status, answer = team("t1").service.call(
+        "POST", path, {}, {"Authorization": "Bearer team-token-t1",
+                           "Idempotency-Key": "precedence"}, body)
+    assert status == 403, answer
+    assert answer["error"]["code"] == "forbidden"
+
+
+@pytest.mark.parametrize("path,token", [
+    ("/deployments/nope/scans", "scanner-token"),
+    ("/deployments/nope/changes", "ops-token"),
+    ("/advisories/nope/exploited", "feed-token"),
+])
+def test_a_malformed_body_does_not_preempt_an_unknown_path_id(service, path, token):
+    """The caller may make the call, but the id is unknown: 404 comes before the body."""
+    status, answer = service.call(
+        "POST", path, {}, {"Authorization": f"Bearer {token}",
+                           "Idempotency-Key": "precedence"}, MALFORMED)
+    assert status == 404, answer
+    assert answer["error"]["code"] == "not_found"
+
+
+def test_an_unknown_token_still_wins_over_a_malformed_body(service):
+    """401 is checked before everything else (§4)."""
+    status, answer = service.call("POST", "/releases", {},
+                                  {"Authorization": "Bearer nope",
+                                   "Idempotency-Key": "k"}, MALFORMED)
+    assert status == 401 and answer["error"]["code"] == "unauthenticated"
+
+
+@pytest.mark.parametrize("path,token", [
+    ("/releases", "feed-token"),
+    ("/advisories", "feed-token"),
+    ("/yanks", "feed-token"),
+    ("/plans", "ops-token"),
+    ("/tokens", "ops-token"),
+    ("/freezes", "team-token-t1"),          # a team may freeze its own deployments
+    ("/deployments/d1/scans", "scanner-token"),
+    ("/deployments/d1/changes", "ops-token"),
+])
+def test_a_permitted_caller_with_a_malformed_body_gets_422(service, path, token):
+    """Once permission and the path id pass, the body is checked and refused."""
+    status, answer = service.call("POST", path, {},
+                                  {"Authorization": f"Bearer {token}",
+                                   "Idempotency-Key": "k"}, MALFORMED)
+    assert status == 422, answer
+    assert answer["error"]["code"] == "validation_failed"

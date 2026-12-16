@@ -127,29 +127,29 @@ class Api:
             raise unauthenticated()
         route = (method, len(parts), parts[0])
         if route == ("POST", 1, "tokens"):
-            return self._tokens(caller, "/tokens", headers, parse_body(body))
+            return self._tokens(caller, "/tokens", headers, body)
         if route == ("POST", 1, "releases"):
-            return self._releases(caller, "/releases", headers, parse_body(body))
+            return self._releases(caller, "/releases", headers, body)
         if route == ("POST", 1, "advisories"):
-            return self._advisories(caller, "/advisories", headers, parse_body(body))
+            return self._advisories(caller, "/advisories", headers, body)
         if route == ("POST", 3, "advisories") and parts[2] == "exploited":
-            return self._exploited(caller, parts[1], headers, parse_body(body))
+            return self._exploited(caller, parts[1], headers, body)
         if route == ("GET", 2, "advisories"):
             return self._advisory(caller, parts[1])
         if route == ("POST", 1, "yanks"):
-            return self._yanks(caller, "/yanks", headers, parse_body(body))
+            return self._yanks(caller, "/yanks", headers, body)
         if route == ("POST", 1, "freezes"):
-            return self._freezes(caller, "/freezes", headers, parse_body(body))
+            return self._freezes(caller, "/freezes", headers, body)
         if route == ("POST", 3, "deployments") and parts[2] == "scans":
-            return self._scans(caller, parts[1], headers, parse_body(body))
+            return self._scans(caller, parts[1], headers, body)
         if route == ("POST", 3, "deployments") and parts[2] == "changes":
-            return self._changes(caller, parts[1], headers, parse_body(body))
+            return self._changes(caller, parts[1], headers, body)
         if route == ("GET", 2, "deployments"):
             return self._deployment(caller, parts[1], query)
         if route == ("GET", 1, "exposures"):
             return self._exposures(caller, query)
         if route == ("POST", 1, "plans"):
-            return self._plans(caller, "/plans", headers, parse_body(body))
+            return self._plans(caller, "/plans", headers, body)
         if route == ("GET", 1, "summary"):
             return self._summary(caller, query)
         raise not_found("no such route")
@@ -253,6 +253,7 @@ class Api:
 
     def _tokens(self, caller, path, headers, body):
         self._require(caller, {OPS})
+        body = parse_body(body)
         validate.mapping(body, "the body", ("token", "day", "role", "team_id"))
         token = validate.text(validate.field(body, "token"), "token")
         day = validate.integer(validate.field(body, "day"), "day", 0)
@@ -290,6 +291,7 @@ class Api:
 
     def _releases(self, caller, path, headers, body):
         self._require(caller, {FEED})
+        body = parse_body(body)
         validate.mapping(body, "the body",
                          ("ecosystem", "package", "version", "day", "requires"))
         ecosystem = ecosystem_of(body)
@@ -363,6 +365,7 @@ class Api:
 
     def _advisories(self, caller, path, headers, body):
         self._require(caller, {FEED})
+        body = parse_body(body)
         validate.mapping(body, "the body",
                          ("advisory_id", "ecosystem", "package", "ranges", "severity",
                           "likelihood", "day"))
@@ -397,6 +400,7 @@ class Api:
         state = self.store.state
         if advisory_id not in state.advisories:
             raise not_found(f"no advisory {advisory_id}")
+        body = parse_body(body)
         validate.mapping(body, "the body", ("day",))
         day = validate.integer(validate.field(body, "day"), "day", 0)
 
@@ -422,6 +426,7 @@ class Api:
 
     def _yanks(self, caller, path, headers, body):
         self._require(caller, {FEED})
+        body = parse_body(body)
         validate.mapping(body, "the body", ("ecosystem", "package", "version", "day"))
         ecosystem = ecosystem_of(body)
         package = validate.package_name(validate.field(body, "package"))
@@ -448,6 +453,7 @@ class Api:
 
     def _freezes(self, caller, path, headers, body):
         self._require_team_or_ops(caller)
+        body = parse_body(body)
         validate.mapping(body, "the body", ("deployment_id", "from", "until", "day"))
         deployment_id = validate.identifier(validate.field(body, "deployment_id"),
                                             "deployment_id")
@@ -498,6 +504,7 @@ class Api:
         state = self.store.state
         if deployment_id not in state.deployments:
             raise not_found(f"no deployment {deployment_id}")
+        body = parse_body(body)
         validate.mapping(body, "the body", ("day", "packages"))
         day = validate.integer(validate.field(body, "day"), "day", 0)
         packages = self._packages(validate.field(body, "packages"))
@@ -521,6 +528,7 @@ class Api:
         state = self.store.state
         if deployment_id not in state.deployments:
             raise not_found(f"no deployment {deployment_id}")
+        body = parse_body(body)
         validate.mapping(body, "the body", ("day", "criticality", "windows"))
         day = validate.integer(validate.field(body, "day"), "day", 0)
         criticality = windows = None
@@ -601,6 +609,7 @@ class Api:
 
     def _plans(self, caller, path, headers, body):
         self._require(caller, {OPS})
+        body = parse_body(body)
         validate.mapping(body, "the body", ("day", "slots"))
         day = validate.integer(validate.field(body, "day"), "day", 0)
         slots = validate.integer(validate.field(body, "slots"), "slots", 0, 1000)
