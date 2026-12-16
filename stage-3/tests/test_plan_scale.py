@@ -100,3 +100,26 @@ def test_a_maximum_volume_plan_is_rule_4_maximal(big):
             found = planner.add_one(deployment_id, advisory_id, key, MAX_SLOTS)
             assert found is None, (
                 f"{deployment_id} {key} could still be closed by {found} with slots left")
+
+
+def test_a_thousand_slot_maximum_volume_plan_is_inside_the_budget(big):
+    """`slots` may be as high as 1,000 (§10), so the budget must hold there too.
+
+    A larger budget means more upgrades are taken, so this is the widest plan the
+    contract allows at the largest data volume.
+    """
+    started = time.monotonic()
+    upgrades = big.make_plan(23, 1000)
+    elapsed = time.monotonic() - started
+    assert upgrades
+    assert elapsed < 1.0, f"a 1,000-slot maximum-volume plan took {elapsed:.3f}s"
+
+
+def test_a_thousand_slot_plan_still_respects_the_slot_bound(big):
+    """Rule 3's slot bound holds at the widest budget as well."""
+    upgrades = big.make_plan(24, 1000)
+    groups = {(u["ecosystem"], u["package"], big.at((u["ecosystem"], u["package"]),
+                                                    u["version"]))
+              for u in upgrades if u["ecosystem"] != "plain"}
+    plain = sum(1 for u in upgrades if u["ecosystem"] == "plain")
+    assert len(groups) + plain <= 1000
