@@ -550,3 +550,50 @@ def test_the_exact_missing_range_request_from_the_report(service, feed, ops):
     assert status == 422 and body["error"]["code"] == "validation_failed"
     assert "KeyError" not in json.dumps(body)
     assert ops.get("/_test/export")[1]["payload"]["releases"] == []
+
+
+@pytest.mark.parametrize("requires", [
+    [{"package": "libz", "range": {"introduced": None, "fixed": None, "x": 1}}],
+    [{"package": "libz", "range": {"introduced": None, "fixed": None}, "y": 1}],
+    [{"package": 5, "range": {"introduced": None, "fixed": None}}],
+    [{"package": "libz", "range": 5}],
+    [{"package": "libz", "range": {"introduced": 5, "fixed": None}}],
+    {"package": "libz"},
+    None,
+])
+def test_a_wrong_type_or_unknown_nested_field_is_422_not_500(service, feed, ops, requires):
+    """Every malformed shape on the requirement path is a refusal, never a 5xx."""
+    status, body = feed.post("/releases", {"ecosystem": "wren", "package": "api",
+                                           "version": "1.0.0", "day": 0,
+                                           "requires": requires}, service.key())
+    assert status == 422, body
+    assert body["error"]["code"] == "validation_failed"
+    assert ops.get("/_test/export")[1]["payload"]["releases"] == []
+
+
+def test_a_refused_requirement_leaves_state_unchanged_and_retries_identically(service, feed, ops):
+    """A body refusal happens before the key is consulted (§4), so it is not cached; the
+    same request repeated answers the same refusal and still changes nothing."""
+    body = {"ecosystem": "wren", "package": "api", "version": "1.0.0", "day": 0,
+            "requires": [{"package": "libz"}]}
+    first = feed.post("/releases", body, "retry-key")
+    again = feed.post("/releases", body, "retry-key")
+    assert first[0] == again[0] == 422
+    assert first[1] == again[1]
+    assert ops.get("/_test/export")[1]["payload"]["releases"] == []
+
+
+def test_a_refusal_after_body_validation_is_cached_and_replayed(service, feed, ops):
+    """`already_released` is raised after the body is valid, so its 409 is cached: the same
+    key replays it, and the same key with a different body is a reuse."""
+    assert feed.post("/releases", {"ecosystem": "wren", "package": "z", "version": "1.0.0",
+                                   "day": 0}, "k1")[0] == 201
+    first = feed.post("/releases", {"ecosystem": "wren", "package": "z", "version": "1.0.0",
+                                    "day": 0}, "k2")
+    assert first[0] == 409 and first[1]["error"]["code"] == "already_released"
+    again = feed.post("/releases", {"ecosystem": "wren", "package": "z", "version": "1.0.0",
+                                    "day": 0}, "k2")
+    assert again[0] == 409 and again[1] == first[1]
+    reuse = feed.post("/releases", {"ecosystem": "wren", "package": "z", "version": "2.0.0",
+                                    "day": 0}, "k2")
+    assert reuse[0] == 409 and reuse[1]["error"]["code"] == "idempotency_key_reuse"
