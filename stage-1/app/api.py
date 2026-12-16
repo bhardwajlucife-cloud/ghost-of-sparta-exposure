@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import traceback
 
 from . import validate
 from .errors import ApiError, conflict, forbidden, not_found, unauthenticated, validation
@@ -50,11 +51,20 @@ class Api:
     # ---- entry ---------------------------------------------------------------------------
 
     def handle(self, method: str, path: str, query: dict, headers, body: bytes):
-        """Answer one request: (status, JSON payload or None)."""
+        """Answer one request: (status, JSON payload or None).
+
+        A refusal is an `ApiError` and becomes its envelope. Anything else is a
+        defect, and is answered as a `500` envelope rather than dropped: a client
+        always gets a response it can read, and the traceback goes to the log.
+        """
         try:
             return self._dispatch(method, path, query, headers, body)
         except ApiError as exc:
             return exc.status, exc.envelope()
+        except Exception as exc:  # pylint: disable=broad-except
+            traceback.print_exc()
+            return 500, {"error": {"code": "internal_error",
+                                   "message": f"{type(exc).__name__}: {exc}"}}
 
     def _dispatch(self, method, path, query, headers, body):
         parts = [one for one in path.split("/") if one]

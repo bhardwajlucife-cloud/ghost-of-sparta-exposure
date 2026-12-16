@@ -428,3 +428,162 @@ def test_a_refused_import_leaves_the_service_serving(service, act, ops):
     first = service.client(FEED).post("/releases", body, "after-refusal")
     assert first[0] == 201
     assert service.client(FEED).post("/releases", body, "after-refusal") == first
+
+
+# ---- §13 the loader's remaining assumptions ----------------------------------------------
+#
+# The cases above remove a field. These add one, or give one the wrong type, and
+# each must be refused the same way: 422, no mutation, no dropped connection.
+
+def sentinel(service, ops):
+    """A pre-import state to prove a refused import changed nothing.
+
+    Returns a callable that re-reads it: a release, the summary, and a working
+    retry of that release's key.
+    """
+    # a version and day the export does not already hold, so the sentinel is a real write
+    body = {"package": "libz", "version": "5.0.0", "day": 7}
+    first = service.client(FEED).post("/releases", body, "sentinel")
+    assert first[0] == 201
+
+    def read():
+        return (ops.get("/summary"),
+                ops.get("/deployments/d1"),
+                service.client(FEED).post("/releases", body, "sentinel"))
+
+    return read
+
+
+@pytest.mark.parametrize("where,field", [
+    ("deployments", "extra"),
+    ("advisories", "extra"),
+    ("exposures", "extra"),
+    ("plans", "extra"),
+    ("changes", "extra"),
+    ("idem", "extra"),
+])
+def test_an_unknown_nested_field_is_refused(service, act, ops, where, field):
+    """§4's allowlist applies to an import's nested objects too."""
+    document = exported(service, act, ops)
+    payload = document["payload"]
+    if where == "deployments":
+        payload["deployments"]["d1"][field] = 1
+    elif where == "advisories":
+        payload["advisories"]["A1"][field] = 1
+    elif where == "exposures":
+        payload["exposures"]["d1"]["A1"][field] = 1
+    elif where == "plans":
+        payload["plans"]["7"][field] = 1
+    elif where == "changes":
+        payload["changes"] = [{"deployment_id": "d1", "day": 2, "criticality": 3,
+                               "windows": [0], field: 1}]
+    else:
+        payload["idem"].append(["feed", "k", {"path": "/releases", "body": "{}",
+                                              "status": 201, "response": {}, field: 1}])
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("where,field,value", [
+    ("deployments", "criticality", "3"),
+    ("deployments", "windows", "0"),
+    ("deployments", "packages", []),
+    ("deployments", "last_scan_day", "0"),
+    ("advisories", "severity", True),
+    ("advisories", "ranges", {}),
+    ("exposures", "opened_day", 1.5),
+    ("plans", "slots", True),
+    ("plans", "upgrades", {}),
+    ("changes", "windows", [0, 0]),
+    ("idem", "status", "201"),
+    ("idem", "response", []),
+])
+def test_a_wrongly_typed_nested_field_is_refused(service, act, ops, where, field, value):
+    document = exported(service, act, ops)
+    payload = document["payload"]
+    if where == "deployments":
+        payload["deployments"]["d1"][field] = value
+    elif where == "advisories":
+        payload["advisories"]["A1"][field] = value
+    elif where == "exposures":
+        payload["exposures"]["d1"]["A1"][field] = value
+    elif where == "plans":
+        payload["plans"]["7"][field] = value
+    elif where == "changes":
+        payload["changes"] = [{"deployment_id": "d1", "day": 2, "criticality": 3,
+                               "windows": [0], field: value}]
+    else:
+        payload["idem"].append(["feed", "k", {"path": "/releases", "body": "{}",
+                                              "status": 201, "response": {}, field: value}])
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p: p["deployments"].__setitem__("d1", "not an object"),
+    lambda p: p["advisories"].__setitem__("A1", []),
+    lambda p: p["exposures"].__setitem__("d1", []),
+    lambda p: p["exposures"].__setitem__("nope", {}),
+    lambda p: p["exposures"]["d1"].__setitem__("nope", {}),
+    lambda p: p["plans"].__setitem__("7", []),
+    lambda p: p["plans"].__setitem__("seven", {"day": 7, "slots": 1, "upgrades": []}),
+    lambda p: p["changes"].append("not an object"),
+    lambda p: p["idem"].append(["feed", "k"]),
+    lambda p: p["idem"].append(["feed", "k", {"path": "no-slash", "body": "{}",
+                                              "status": 201, "response": {}}]),
+    lambda p: p["idem"].append(["feed", "k", {"path": "/releases", "body": "{}",
+                                              "status": 204, "response": {}}]),
+    lambda p: p["releases"].__setitem__("libz", []),
+    lambda p: p["releases"].__setitem__("libz", ["1.0.0", "1.0.0"]),
+    lambda p: p["tokens"].__setitem__("orphan", "team:t9"),
+    lambda p: p["taken"].append(1),
+])
+def test_a_structurally_wrong_payload_is_refused(service, act, ops, mutate):
+    document = exported(service, act, ops)
+    mutate(document["payload"])
+    refused(service, ops, reseal(document))
+
+
+def test_a_refused_import_leaves_a_sentinel_untouched(service, act, ops):
+    """The Planner's requirement: prove nothing moved, including a working retry."""
+    document = exported(service, act, ops)   # build the export first: it mutates state
+    read = sentinel(service, ops)
+    before = read()
+    del document["payload"]["deployments"]["d1"]["last_scan_day"]
+    refused(service, ops, reseal(document))
+    assert read() == before
+
+
+def test_every_reported_reproduction_leaves_the_sentinel_untouched(service, act, ops):
+    """All four of the Checker's reproductions, each against the same sentinel."""
+    document = exported(service, act, ops)   # build the export first: it mutates state
+    read = sentinel(service, ops)
+    before = read()
+
+    def missing_last_scan_day(d):
+        del d["payload"]["deployments"]["d1"]["last_scan_day"]
+
+    def range_without_fixed(d):
+        d["payload"]["advisories"]["A1"]["ranges"][0].pop("fixed")
+
+    def upgrade_without_package(d):
+        d["payload"]["plans"]["7"]["upgrades"][0].pop("package")
+
+    def cache_without_response(d):
+        d["payload"]["idem"].append(["feed", "bad-cache",
+                                     {"path": "/releases", "body": "{}", "status": 201}])
+
+    for mutate in (missing_last_scan_day, range_without_fixed, upgrade_without_package,
+                   cache_without_response):
+        copy = json.loads(json.dumps(document))
+        mutate(copy)
+        refused(service, ops, reseal(copy))
+        assert read() == before
+
+
+def test_a_malformed_import_never_answers_5xx(service, act, ops):
+    """A malformed document is a client error, never a server error."""
+    document = exported(service, act, ops)
+    del document["payload"]["deployments"]["d1"]["last_scan_day"]
+    status, body = service.call("POST", "/_test/import", {}, {},
+                                json.dumps(reseal(document)).encode())
+    assert status == 422
+    assert body["error"]["code"] == "validation_failed"

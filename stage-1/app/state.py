@@ -499,6 +499,9 @@ class State:
 
         for deployment_id, one in deployments.items():
             validate.identifier(deployment_id, "deployment_id")
+            validate.mapping(one, "a deployment",
+                             ("team_id", "criticality", "windows", "packages",
+                              "last_scan_day"))
             if text_field(one, "team_id", "deployments") not in teams:
                 raise validation("the export names a team it does not list")
             int_field(one, "criticality", "deployments", 1, 5)
@@ -526,6 +529,9 @@ class State:
             validate.identifier(advisory_id, "advisory_id")
             if not isinstance(one, dict) or one.get("advisory_id") != advisory_id:
                 raise validation("the export's advisories are malformed")
+            validate.mapping(one, "an advisory",
+                             ("advisory_id", "package", "ranges", "severity",
+                              "likelihood", "published_day", "exploited_day"))
             validate.package_name(field(one, "package", "advisories"))
             ranges = field(one, "ranges", "advisories")
             if not isinstance(ranges, list) or not 1 <= len(ranges) <= 10:
@@ -551,6 +557,8 @@ class State:
             for advisory_id, episode in held.items():
                 if advisory_id not in advisories:
                     raise validation("the export's exposures are malformed")
+                validate.mapping(episode, "an exposure",
+                                 ("package", "version", "opened_day", "fix_by"))
                 validate.package_name(field(episode, "package", "exposures"))
                 parse_version(field(episode, "version", "exposures"))
                 int_field(episode, "opened_day", "exposures", 0)
@@ -561,6 +569,7 @@ class State:
                 raise validation("the export's plans are malformed")
             if not isinstance(plan, dict):
                 raise validation("the export's plans are malformed")
+            validate.mapping(plan, "a plan", ("day", "slots", "upgrades"))
             if int_field(plan, "day", "plans") != int(day):
                 raise validation("the export's plans are malformed")
             int_field(plan, "slots", "plans", 0, 1000)
@@ -578,6 +587,8 @@ class State:
         for one in changes:
             if not isinstance(one, dict):
                 raise validation("the export's changes are malformed")
+            validate.mapping(one, "a change",
+                             ("deployment_id", "day", "criticality", "windows"))
             if text_field(one, "deployment_id", "changes") not in deployments:
                 raise validation("the export's changes are malformed")
             int_field(one, "day", "changes", 0)
@@ -594,6 +605,8 @@ class State:
                 raise validation("the export's cached responses are malformed")
             if not isinstance(entry, dict):
                 raise validation("the export's cached responses are malformed")
+            validate.mapping(entry, "a cached response",
+                             ("path", "body", "status", "response"))
             path = text_field(entry, "path", "cached responses")
             if not path.startswith("/"):
                 raise validation("the export's cached responses are malformed")
