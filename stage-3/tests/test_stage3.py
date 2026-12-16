@@ -518,3 +518,35 @@ def test_a_cycle_does_not_trap_the_bundle_search(service, act):
     assert status == 201
     assert {(u["package"], u["version"]) for u in body["plan"]["upgrades"]} == {
         ("libz", "1.1.0"), ("a", "2.0.0")}
+
+
+# ---- malformed requirement entries (regressions) --------------------------------------
+
+@pytest.mark.parametrize("requires", [
+    [{"package": "libz"}],                                        # no range
+    [{"range": {"introduced": None, "fixed": None}}],             # no package
+    ["libz"],                                                     # not an object
+    [None],
+    [{"package": "libz", "range": "x"}],                          # range not an object
+    [{"package": "libz", "range": {"introduced": "1.0.0"}}],      # range missing fixed
+    [{"package": "libz", "range": {"fixed": "2.0.0"}}],           # range missing introduced
+])
+def test_a_requirement_missing_a_field_is_422_not_500(service, feed, ops, requires):
+    """A missing field is a validation failure, never a KeyError: no 5xx, no mutation."""
+    status, body = feed.post("/releases", {"ecosystem": "wren", "package": "api",
+                                           "version": "1.0.0", "day": 0,
+                                           "requires": requires}, service.key())
+    assert status == 422, body
+    assert body["error"]["code"] == "validation_failed"
+    assert ops.get("/_test/export")[1]["payload"]["releases"] == []
+
+
+def test_the_exact_missing_range_request_from_the_report(service, feed, ops):
+    """The reported request: `requires: [{"package": "libz"}]` must be 422, not 500."""
+    status, body = feed.post("/releases", {"ecosystem": "wren", "package": "api",
+                                           "version": "1.0.0", "day": 0,
+                                           "requires": [{"package": "libz"}]},
+                             "missing-range")
+    assert status == 422 and body["error"]["code"] == "validation_failed"
+    assert "KeyError" not in json.dumps(body)
+    assert ops.get("/_test/export")[1]["payload"]["releases"] == []

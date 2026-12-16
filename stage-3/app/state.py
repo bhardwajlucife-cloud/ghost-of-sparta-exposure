@@ -853,7 +853,8 @@ class State:
         seen = set()
         for one in requires:
             validate.mapping(one, "a requirement", ("package", "range"))
-            name = validate.package_name(one["package"], "required package")
+            name = validate.package_name(validate.field(one, "package"),
+                                         "required package")
             if name == package:
                 raise validation("a release cannot require itself")
             if name in seen:

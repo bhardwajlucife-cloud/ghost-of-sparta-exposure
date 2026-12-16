@@ -323,14 +323,15 @@ class Api:
         out, seen = [], set()
         for one in value:
             validate.mapping(one, "a requirement", ("package", "range"))
-            name = validate.package_name(one["package"], "required package")
+            name = validate.package_name(validate.field(one, "package"),
+                                         "required package")
             if name == package:
                 raise validation("a release cannot require itself")
             if name in seen:
                 raise validation("a release names a requirement twice")
             seen.add(name)
-            span = validate.mapping(one["range"], "a requirement's range",
-                                    ("introduced", "fixed"))
+            span = validate.mapping(validate.field(one, "range"),
+                                    "a requirement's range", ("introduced", "fixed"))
             low = validate.field(span, "introduced")
             high = validate.field(span, "fixed")
             low_at = None if low is None else versions.order(
