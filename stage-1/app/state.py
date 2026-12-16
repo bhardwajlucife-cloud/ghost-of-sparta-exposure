@@ -424,8 +424,13 @@ class State:
         fresh._load_payload(payload)
         self.__dict__.update(fresh.__dict__)
 
-    def _load_payload(self, payload: dict) -> None:  # pylint: disable=too-many-branches
-        """Validate and install an export's payload."""
+    def _load_payload(self, payload: dict) -> None:  # pylint: disable=too-many-branches,too-many-statements,too-many-locals
+        """Validate and install an export's payload.
+
+        Validation is total: every field the install below reads is checked here
+        first, so a malformed document is refused with `422 validation_failed` and
+        never raises. Nothing is installed until the whole payload has passed.
+        """
 
         def need(name, kind):
             if name not in payload:
@@ -433,6 +438,28 @@ class State:
             value = payload[name]
             if not isinstance(value, kind):
                 raise validation(f"the export's {name} is malformed")
+            return value
+
+        def field(one, name, what):
+            """A required field of a nested object, present or refused."""
+            if not isinstance(one, dict) or name not in one:
+                raise validation(f"the export's {what} is malformed")
+            return one[name]
+
+        def text_field(one, name, what):
+            value = field(one, name, what)
+            if not isinstance(value, str):
+                raise validation(f"the export's {what} is malformed")
+            return value
+
+        def int_field(one, name, what, low=None, high=None):
+            value = field(one, name, what)
+            if not is_int(value):
+                raise validation(f"the export's {what} is malformed")
+            if low is not None and value < low:
+                raise validation(f"the export's {what} is malformed")
+            if high is not None and value > high:
+                raise validation(f"the export's {what} is malformed")
             return value
 
         teams = need("teams", dict)
@@ -472,19 +499,17 @@ class State:
 
         for deployment_id, one in deployments.items():
             validate.identifier(deployment_id, "deployment_id")
-            if not isinstance(one, dict):
-                raise validation("the export's deployments are malformed")
-            if one.get("team_id") not in teams:
+            if text_field(one, "team_id", "deployments") not in teams:
                 raise validation("the export names a team it does not list")
-            validate.integer(one.get("criticality"), "criticality", 1, 5)
-            validate.windows(one.get("windows"))
-            packages = one.get("packages")
+            int_field(one, "criticality", "deployments", 1, 5)
+            validate.windows(field(one, "windows", "deployments"))
+            packages = field(one, "packages", "deployments")
             if not isinstance(packages, dict):
                 raise validation("the export's deployments are malformed")
             for package, version in packages.items():
                 validate.package_name(package)
                 parse_version(version)
-            last = one.get("last_scan_day")
+            last = field(one, "last_scan_day", "deployments")
             if last is not None and (not is_int(last) or last < 0):
                 raise validation("the export's last_scan_day is malformed")
 
@@ -501,25 +526,22 @@ class State:
             validate.identifier(advisory_id, "advisory_id")
             if not isinstance(one, dict) or one.get("advisory_id") != advisory_id:
                 raise validation("the export's advisories are malformed")
-            validate.package_name(one.get("package"))
-            ranges = one.get("ranges")
+            validate.package_name(field(one, "package", "advisories"))
+            ranges = field(one, "ranges", "advisories")
             if not isinstance(ranges, list) or not 1 <= len(ranges) <= 10:
                 raise validation("the export's ranges are malformed")
             for span in ranges:
                 validate.mapping(span, "a range", ("introduced", "fixed"))
-                introduced = span["introduced"]
-                fixed = span["fixed"]
-                if introduced is not None:
-                    parse_version(introduced)
-                if fixed is not None:
-                    parse_version(fixed)
-                if introduced is not None and fixed is not None and \
-                        parse_version(introduced) >= parse_version(fixed):
+                introduced = field(span, "introduced", "ranges")
+                fixed = field(span, "fixed", "ranges")
+                low = None if introduced is None else parse_version(introduced)
+                high = None if fixed is None else parse_version(fixed)
+                if low is not None and high is not None and low >= high:
                     raise validation("the export's ranges are malformed")
-            validate.integer(one.get("severity"), "severity", 0, 100)
-            validate.integer(one.get("likelihood"), "likelihood", 0, 1000)
-            validate.integer(one.get("published_day"), "published_day", 0)
-            exploited = one.get("exploited_day")
+            int_field(one, "severity", "advisories", 0, 100)
+            int_field(one, "likelihood", "advisories", 0, 1000)
+            int_field(one, "published_day", "advisories", 0)
+            exploited = field(one, "exploited_day", "advisories")
             if exploited is not None and (not is_int(exploited) or exploited < 0):
                 raise validation("the export's exploited_day is malformed")
 
@@ -527,49 +549,63 @@ class State:
             if deployment_id not in deployments or not isinstance(held, dict):
                 raise validation("the export's exposures are malformed")
             for advisory_id, episode in held.items():
-                if advisory_id not in advisories or not isinstance(episode, dict):
+                if advisory_id not in advisories:
                     raise validation("the export's exposures are malformed")
-                validate.package_name(episode.get("package"))
-                parse_version(episode.get("version"))
-                validate.integer(episode.get("opened_day"), "opened_day", 0)
-                validate.integer(episode.get("fix_by"), "fix_by", 0)
+                validate.package_name(field(episode, "package", "exposures"))
+                parse_version(field(episode, "version", "exposures"))
+                int_field(episode, "opened_day", "exposures", 0)
+                int_field(episode, "fix_by", "exposures", 0)
 
         for day, plan in plans.items():
             if not isinstance(day, str) or not day.isdigit():
                 raise validation("the export's plans are malformed")
-            if not isinstance(plan, dict) or plan.get("day") != int(day):
+            if not isinstance(plan, dict):
                 raise validation("the export's plans are malformed")
-            validate.integer(plan.get("slots"), "slots", 0, 1000)
-            upgrades = plan.get("upgrades")
+            if int_field(plan, "day", "plans") != int(day):
+                raise validation("the export's plans are malformed")
+            int_field(plan, "slots", "plans", 0, 1000)
+            upgrades = field(plan, "upgrades", "plans")
             if not isinstance(upgrades, list):
                 raise validation("the export's plans are malformed")
             for upgrade in upgrades:
                 validate.mapping(upgrade, "an upgrade",
                                  ("deployment_id", "package", "version"))
-                if upgrade["deployment_id"] not in deployments:
+                if text_field(upgrade, "deployment_id", "upgrades") not in deployments:
                     raise validation("the export's plans name an unknown deployment")
-                validate.package_name(upgrade["package"])
-                parse_version(upgrade["version"])
+                validate.package_name(text_field(upgrade, "package", "upgrades"))
+                parse_version(text_field(upgrade, "version", "upgrades"))
 
         for one in changes:
-            if not isinstance(one, dict) or one.get("deployment_id") not in deployments:
+            if not isinstance(one, dict):
                 raise validation("the export's changes are malformed")
-            validate.integer(one.get("day"), "day", 0)
-            validate.integer(one.get("criticality"), "criticality", 1, 5)
-            validate.windows(one.get("windows"))
+            if text_field(one, "deployment_id", "changes") not in deployments:
+                raise validation("the export's changes are malformed")
+            int_field(one, "day", "changes", 0)
+            int_field(one, "criticality", "changes", 1, 5)
+            validate.windows(field(one, "windows", "changes"))
 
         for one in idem:
             if not isinstance(one, list) or len(one) != 3:
                 raise validation("the export's cached responses are malformed")
             caller, key, entry = one
-            if not isinstance(caller, str) or not isinstance(key, str):
+            if not isinstance(caller, str) or not caller:
                 raise validation("the export's cached responses are malformed")
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) \
-                    or not isinstance(entry.get("body"), str) \
-                    or not is_int(entry.get("status")):
+            if not isinstance(key, str) or not key:
+                raise validation("the export's cached responses are malformed")
+            if not isinstance(entry, dict):
+                raise validation("the export's cached responses are malformed")
+            path = text_field(entry, "path", "cached responses")
+            if not path.startswith("/"):
+                raise validation("the export's cached responses are malformed")
+            text_field(entry, "body", "cached responses")
+            status = int_field(entry, "status", "cached responses", 100, 599)
+            response = field(entry, "response", "cached responses")
+            if not isinstance(response, dict):
+                raise validation("the export's cached responses are malformed")
+            if status == 204:
                 raise validation("the export's cached responses are malformed")
 
-        # install
+        # install: nothing above this line has changed the state
         self.teams = dict(teams)
         self.tokens = dict(tokens)
         self.taken = set(taken)

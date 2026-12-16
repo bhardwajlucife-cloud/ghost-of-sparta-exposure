@@ -158,10 +158,10 @@ class Api:
         text = canonical(body)
         entry = state.idem.get((caller, key))
         if entry is not None:
-            if entry["path"] != path or entry["body"] != text:
+            if entry.get("path") != path or entry.get("body") != text:
                 raise conflict("idempotency_key_reuse",
                                "this key was used for a different request")
-            return entry["status"], entry["response"]
+            return entry["status"], entry.get("response")
         try:
             status, response, records = run()
         except ApiError as exc:

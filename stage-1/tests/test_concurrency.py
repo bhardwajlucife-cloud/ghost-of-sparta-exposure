@@ -95,8 +95,12 @@ def test_concurrent_token_rotation_leaves_one_token(service, ops):
     assert len(live) == 1
 
 
-def test_a_mutation_and_a_read_do_not_interleave(service, act, ops):
-    """A reader never sees half of a scan: the exposure list matches the deployment."""
+def test_a_read_never_sees_a_torn_state(service, act, ops):
+    """Each response is a state the service really held: never half of a scan.
+
+    The two endpoints are separate requests, so a scan may land between them; what
+    must never happen is one response mixing two states.
+    """
     act.release("1.0.0")
     act.advise()
     scanner = service.client(SCANNER)
@@ -120,5 +124,10 @@ def test_a_mutation_and_a_read_do_not_interleave(service, act, ops):
     finally:
         stop.set()
         thread.join()
+    assert seen
     for listed, running in seen:
-        assert listed == (1 if running == ("1.0.0",) else 0)
+        # before the first scan the deployment runs nothing, which is a real state
+        assert running in ((), ("1.0.0",), ("1.1.0",)), seen
+        assert listed in (0, 1), seen
+        if listed == 1:
+            assert running == ("1.0.0",), seen

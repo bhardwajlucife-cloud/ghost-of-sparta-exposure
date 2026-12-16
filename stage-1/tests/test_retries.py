@@ -267,3 +267,164 @@ def test_an_import_replaces_everything(service, act, ops, tmp_path):
     assert service.client(FEED).post("/releases",
                                      {"package": "libz", "version": "1.1.0", "day": 0},
                                      "r")[0] == 201
+
+
+# ---- §13 import validation is total ------------------------------------------------------
+#
+# Every case below is a document the service did not produce. Each must be refused
+# with 422 validation_failed and change nothing -- never raise, never drop the
+# connection, never install a partial state.
+
+def exported(service, act, ops):
+    """An export of a small but complete state, as a mutable document."""
+    act.release("1.0.0")
+    act.release("1.1.0")
+    act.advise(severity=95)
+    act.scan("d1", day=2, libz="1.0.0")
+    act.flag(day=3)
+    act.plan(day=7, slots=1)
+    return ops.get("/_test/export")[1]
+
+
+def reseal(document):
+    """Recompute the digest, so the document is well-formed but its payload is not."""
+    from app.state import digest
+    document["digest"] = digest(document["payload"])
+    return document
+
+
+def refused(service, ops, document):
+    """Import `document`; assert 422 validation_failed and no change."""
+    before = ops.get("/summary")
+    status, body = service.call("POST", "/_test/import", {}, {},
+                                json.dumps(document).encode())
+    assert status == 422, (status, body)
+    assert body["error"]["code"] == "validation_failed", body
+    assert ops.get("/summary") == before
+    return body
+
+
+def test_a_deployment_without_last_scan_day_is_refused(service, act, ops):
+    """The reported crash: a missing nested field must be 422, not a dropped connection."""
+    document = exported(service, act, ops)
+    del document["payload"]["deployments"]["d1"]["last_scan_day"]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["team_id", "criticality", "windows", "packages"])
+def test_a_deployment_missing_a_field_is_refused(service, act, ops, field):
+    document = exported(service, act, ops)
+    del document["payload"]["deployments"]["d1"][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["introduced", "fixed"])
+def test_an_advisory_range_missing_a_field_is_refused(service, act, ops, field):
+    """The reported crash at the range's `fixed`."""
+    document = exported(service, act, ops)
+    del document["payload"]["advisories"]["A1"]["ranges"][0][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["deployment_id", "package", "version"])
+def test_a_plan_upgrade_missing_a_field_is_refused(service, act, ops, field):
+    """The reported crash at an upgrade's `package`."""
+    document = exported(service, act, ops)
+    del document["payload"]["plans"]["7"]["upgrades"][0][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["package", "version", "opened_day", "fix_by"])
+def test_an_exposure_missing_a_field_is_refused(service, act, ops, field):
+    document = exported(service, act, ops)
+    del document["payload"]["exposures"]["d1"]["A1"][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["advisory_id", "package", "ranges", "severity",
+                                   "likelihood", "published_day", "exploited_day"])
+def test_an_advisory_missing_a_field_is_refused(service, act, ops, field):
+    document = exported(service, act, ops)
+    del document["payload"]["advisories"]["A1"][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["day", "slots", "upgrades"])
+def test_a_plan_missing_a_field_is_refused(service, act, ops, field):
+    document = exported(service, act, ops)
+    del document["payload"]["plans"]["7"][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["deployment_id", "day", "criticality", "windows"])
+def test_a_change_missing_a_field_is_refused(service, act, ops, field):
+    document = exported(service, act, ops)
+    document["payload"]["changes"] = [{"deployment_id": "d1", "day": 2,
+                                       "criticality": 3, "windows": [0]}]
+    del document["payload"]["changes"][0][field]
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("field", ["path", "body", "status", "response"])
+def test_a_cached_response_missing_a_field_is_refused(service, act, ops, field):
+    """The reported hole: a cache entry with no `response` must not be importable."""
+    document = exported(service, act, ops)
+    document["payload"]["idem"].append(
+        ["feed", "bad-cache", {"path": "/releases",
+                               "body": '{"day":0,"package":"libz","version":"1.0.0"}',
+                               "status": 201, "response": {"release": {}}}])
+    del document["payload"]["idem"][-1][2][field]
+    refused(service, ops, reseal(document))
+
+
+def test_a_cached_response_that_is_not_an_object_is_refused(service, act, ops):
+    document = exported(service, act, ops)
+    document["payload"]["idem"].append(["feed", "bad-cache", "not an object"])
+    refused(service, ops, reseal(document))
+
+
+def test_a_cached_response_with_a_bad_status_is_refused(service, act, ops):
+    document = exported(service, act, ops)
+    document["payload"]["idem"].append(
+        ["feed", "bad-cache", {"path": "/releases", "body": "{}", "status": "201",
+                               "response": {}}])
+    refused(service, ops, reseal(document))
+
+
+@pytest.mark.parametrize("payload", [
+    {"teams": {}, "tokens": {}, "taken": [], "deployments": {}, "releases": {},
+     "advisories": {}, "exposures": {}, "plans": {}, "changes": [], "idem": []},
+    {"teams": {}, "tokens": {}, "taken": [], "deployments": {}, "releases": {},
+     "advisories": {}, "exposures": {}, "plans": {}, "changes": [], "idem": [],
+     "highest_day": -1, "seq": 0},
+    {"teams": {}, "tokens": {}, "taken": [], "deployments": {}, "releases": {},
+     "advisories": {}, "exposures": {}, "plans": {}, "changes": [], "idem": [],
+     "highest_day": 0, "seq": "0"},
+    {"teams": [], "tokens": {}, "taken": [], "deployments": {}, "releases": {},
+     "advisories": {}, "exposures": {}, "plans": {}, "changes": [], "idem": [],
+     "highest_day": 0, "seq": 0},
+])
+def test_a_payload_missing_a_top_level_field_is_refused(service, ops, payload):
+    refused(service, ops, reseal({"format": "exposure/stage-1", "version": 1,
+                                  "payload": payload}))
+
+
+def test_a_well_formed_export_still_imports(service, act, ops, tmp_path):
+    """The regression tests above must not have made a real export unimportable."""
+    document = exported(service, act, ops)
+    other = Service(tmp_path / "other")
+    status, _ = other.call("POST", "/_test/import", {}, {}, json.dumps(document).encode())
+    assert status == 204
+    assert other.client(OPS).get("/summary") == ops.get("/summary")
+    assert other.client(OPS).get("/exposures") == ops.get("/exposures")
+
+
+def test_a_refused_import_leaves_the_service_serving(service, act, ops):
+    """After a refused import the service still answers, and its cache still works."""
+    document = exported(service, act, ops)
+    del document["payload"]["deployments"]["d1"]["last_scan_day"]
+    refused(service, ops, reseal(document))
+    body = {"package": "libz", "version": "2.0.0", "day": 7}
+    first = service.client(FEED).post("/releases", body, "after-refusal")
+    assert first[0] == 201
+    assert service.client(FEED).post("/releases", body, "after-refusal") == first
