@@ -662,3 +662,28 @@ def test_a_permitted_caller_with_a_malformed_body_gets_422(service, path, token)
                                    "Idempotency-Key": "k"}, MALFORMED)
     assert status == 422, answer
     assert answer["error"]["code"] == "validation_failed"
+
+
+def test_a_body_named_deployment_is_checked_after_the_body(service):
+    """`/freezes` names its deployment in the body, not the path, so §4's order puts body
+    validation before the ownership check: a malformed body is 422 even for another team's
+    deployment. Once the body is valid, the ownership check gives 404."""
+    other = service.call("POST", "/freezes", {},
+                         {"Authorization": "Bearer team-token-t2",
+                          "Idempotency-Key": "p"}, b"{")
+    assert other[0] == 422 and other[1]["error"]["code"] == "validation_failed"
+    valid = service.call("POST", "/freezes", {},
+                         {"Authorization": "Bearer team-token-t2",
+                          "Idempotency-Key": "p2"},
+                         json.dumps({"deployment_id": "d1", "from": 0, "until": 0,
+                                     "day": 0}).encode())
+    assert valid[0] == 404 and valid[1]["error"]["code"] == "not_found"
+
+
+def test_a_path_named_deployment_is_checked_before_the_body(service):
+    """`/deployments/{id}/changes` names its deployment in the path, so an unknown id is 404
+    before the body is looked at."""
+    status, answer = service.call("POST", "/deployments/nope/changes", {},
+                                  {"Authorization": "Bearer ops-token",
+                                   "Idempotency-Key": "p"}, b"{")
+    assert status == 404 and answer["error"]["code"] == "not_found"
