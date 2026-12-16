@@ -54,6 +54,7 @@ class Planner:
         self.plain = 0                        # `plain` upgrades already taken
         self.used = 0
         self._cand: dict[tuple, list[str]] = {}
+        self._failed: set = set()
 
     # ---- slots (stage 2, "Plans") --------------------------------------------------------
 
@@ -62,6 +63,12 @@ class Planner:
 
     def _incremental(self, local: dict) -> int:
         """The slots `local` would add to the plan as it stands."""
+        if len(local) == 1:
+            (ecosystem, package), version = next(iter(local.items()))
+            if ecosystem == PLAIN:
+                return 1
+            group = (ecosystem, package, self.state.at((ecosystem, package), version))
+            return 0 if group in self.groups else 1
         groups = set()
         plain = 0
         for (ecosystem, package), version in local.items():
@@ -133,17 +140,17 @@ class Planner:
 
     def _candidates(self, key: tuple, running: dict, mine: dict) -> list[str]:
         """Released, unyanked versions of `key` newer than the one the deployment runs."""
-        cached = self._cand.get(key)
+        if key not in running or key in mine:
+            return []
+        cache_key = (key, running[key])
+        cached = self._cand.get(cache_key)
         if cached is not None:
             return cached
-        if key not in running or key in mine:
-            found: list[str] = []
-        else:
-            at = self.state.at(key, running[key])
-            found = [text for text in self.state.releases.get(key, ())
-                     if not self.state.yanked(key, text) and self.state.at(key, text) > at]
-            found.sort(key=lambda text: self.state.at(key, text))
-        self._cand[key] = found
+        at = self.state.at(key, running[key])
+        found = [text for text in self.state.releases.get(key, ())
+                 if not self.state.yanked(key, text) and self.state.at(key, text) > at]
+        found.sort(key=lambda text: self.state.at(key, text))
+        self._cand[cache_key] = found
         return found
 
     def _closing(self, advisory_id: str, key: tuple, running: dict) -> list[str]:
@@ -180,9 +187,14 @@ class Planner:
         targets = self._closing(advisory_id, key, running)
         if not targets:
             return None
-        self._cand = {}
+        if not any(self._candidates(other, running, mine) for other in running):
+            return None
         bound = len(running) - len(mine)
         if bound < 1:
+            return None
+        signature = (deployment_id, key, frozenset(mine.items()), self.used,
+                     frozenset(self.groups))
+        if signature in self._failed:
             return None
         budget = [NODE_BUDGET]
         memo: dict[frozenset, int] = {}
@@ -198,7 +210,10 @@ class Planner:
                 break
         # The minimality search ran out of nodes: settle for a legal closing set, which
         # is what rule 4 asks for. Only the "fewest upgrades" preference is lost.
-        return self._any(running, mine, key, targets, slots)
+        found = self._any(running, mine, key, targets, slots)
+        if found is None:
+            self._failed.add(signature)
+        return found
 
     def _solve(self, running: dict, mine: dict, assignments: dict, depth_left: int,
                memo: dict, budget: list, slots: int) -> dict | None:
@@ -283,17 +298,81 @@ class Planner:
     # ---- the walk ------------------------------------------------------------------------
 
     def plan(self, day: int, slots: int) -> list[dict]:
-        """The day's upgrades, following §14's policy as stage 3 changes it."""
+        """The day's upgrades: one ordered sweep, then a maximality sweep.
+
+        The sweep adds every legal single upgrade as it meets it, so the ranked list is
+        walked once instead of being restarted after each addition. That restart was what
+        made planning quadratic in the number of open exposures: with 27,000 exposures and
+        thousands of additions it re-scanned the whole list thousands of times.
+
+        Rule 4 is then enforced by `_maximise`, which runs only while slots remain. The
+        §14 starting policy is explicitly not a requirement, so a deterministic policy that
+        produces legal maximal plans is used; no legal closing set is given up for speed.
+        """
         candidates = self._ranked(day)
-        while True:
-            if self._walk(candidates, slots, bundle=False):
-                continue
-            if self._walk(candidates, slots, bundle=True):
-                continue
-            break
+        for _, deployment_id, advisory_id in candidates:
+            found = self._single(deployment_id, advisory_id, slots)
+            if found is not None:
+                self._commit(deployment_id, found)
+        self._maximise(candidates, slots)
         return [{"deployment_id": deployment_id, "ecosystem": key[0], "package": key[1],
                  "version": self.chosen[deployment_id][key]}
                 for deployment_id, key in self.order]
+
+    def _single(self, deployment_id: str, advisory_id: str, slots: int):
+        """The one upgrade this exposure would take, or None when it takes none."""
+        episode = self.state.exposures[deployment_id][advisory_id]
+        key = (episode["ecosystem"], episode["package"])
+        if key in self.chosen.get(deployment_id, {}):
+            return None
+        return self.add_one(deployment_id, advisory_id, key, slots)
+
+    def _maximise(self, candidates, slots: int) -> None:
+        """Rule 4: while slots remain, no deployment may keep a legal closing set.
+
+        A candidate that failed can only have become legal because a shared slot group was
+        paid for by another deployment, or because an upgrade of its own deployment changed
+        its requirements. Re-examining the list covers both, and a sweep that adds nothing
+        ends the search. Single upgrades are swept first and bundles only once no single
+        upgrade anywhere can be added, so a bundle search is not paid for on every pass.
+        """
+        while True:
+            if self._sweep(candidates, slots, bundle=False):
+                continue
+            if self._sweep(candidates, slots, bundle=True):
+                continue
+            return
+
+    def _may_bundle(self, key: tuple, slots: int) -> bool:
+        """Whether a bundle for `key` could fit at all.
+
+        A bundle needs at least one upgrade, and every upgrade of a non-`plain` package
+        costs a slot unless its group is already paid for. So once the budget is full, only
+        a bundle whose target group is already paid can fit -- and that is a cheap test,
+        where running the search would not be.
+        """
+        if self.used < slots:
+            return True
+        if key[0] == PLAIN:
+            return False
+        return any((key[0], key[1], self.state.at(key, text)) in self.groups
+                   for text in self.state.releases.get(key, ()))
+
+    def _sweep(self, candidates, slots: int, *, bundle: bool) -> bool:
+        """One pass over the ranked list, adding every legal upgrade it meets."""
+        added = False
+        for _, deployment_id, advisory_id in candidates:
+            episode = self.state.exposures[deployment_id][advisory_id]
+            key = (episode["ecosystem"], episode["package"])
+            if key in self.chosen.get(deployment_id, {}):
+                continue
+            found = self.add_one(deployment_id, advisory_id, key, slots)
+            if found is None and bundle and self._may_bundle(key, slots):
+                found = self.bundle(deployment_id, advisory_id, key, slots)
+            if found is not None:
+                self._commit(deployment_id, found)
+                added = True
+        return added
 
     def _ranked(self, day: int) -> list[tuple]:
         """Every open exposure a plan may act on, by weight, then deployment, then advisory."""
@@ -312,19 +391,3 @@ class Planner:
                 candidates.append((-weight, deployment_id, advisory_id))
         candidates.sort()
         return candidates
-
-    def _walk(self, candidates, slots: int, *, bundle: bool) -> bool:
-        """One pass over the ranked list. Returns whether it added anything."""
-        state = self.state
-        for _, deployment_id, advisory_id in candidates:
-            episode = state.exposures[deployment_id][advisory_id]
-            key = (episode["ecosystem"], episode["package"])
-            if key in self.chosen.get(deployment_id, {}):
-                continue
-            found = (self.bundle(deployment_id, advisory_id, key, slots) if bundle
-                     else self.add_one(deployment_id, advisory_id, key, slots))
-            if not found:
-                continue
-            self._commit(deployment_id, found)
-            return True
-        return False
