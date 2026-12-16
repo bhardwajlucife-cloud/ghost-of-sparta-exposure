@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>Exposure · Operations Dashboard</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070b11;
+    --surface: #101823;
+    --surface-2: #16202d;
+    --line: #22303f;
+    --line-soft: #1a2531;
+    --text: #e8eef6;
+    --muted: #93a6bb;
+    --muted-2: #6b7f95;
+    --accent: #4fd1c5;
+    --accent-ink: #04211f;
+    --danger: #fb7185;
+    --warn: #fbbf24;
+    --sky: #7dd3fc;
+    --violet: #a78bfa;
+    --radius: 14px;
+    --shadow: 0 22px 48px -30px rgba(0, 0, 0, .95);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 560px at 10% -12%, rgba(79, 209, 197, .10), transparent 62%),
+      radial-gradient(900px 520px at 100% -4%, rgba(125, 211, 252, .07), transparent 58%),
+      linear-gradient(180deg, #070b11 0%, #080d14 42%, #060a10 100%);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .skip {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    z-index: 60;
+    padding: 9px 14px;
+    border-radius: 9px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+    font-size: 13px;
+    text-decoration: none;
+  }
+  .skip:focus { left: 14px; top: 14px; }
+
+  /* ---------- top bar ---------- */
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px 30px;
+    padding: 15px clamp(16px, 4vw, 40px);
+    background: rgba(8, 13, 20, .84);
+    border-bottom: 1px solid var(--line-soft);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+  }
+
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+  .mark {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(145deg, #63e2d5, #2f9d96 58%, #1a5f5b);
+    box-shadow: 0 0 0 1px rgba(79, 209, 197, .35), 0 10px 22px -12px rgba(79, 209, 197, .9);
+  }
+  .mark::after {
+    content: "";
+    position: absolute;
+    inset: 9px;
+    border: 2px solid rgba(4, 33, 31, .78);
+    border-radius: 4px;
+  }
+
+  .brand-text { min-width: 0; }
+  .brand-text h1 {
+    margin: 0;
+    font-size: 16.5px;
+    font-weight: 680;
+    letter-spacing: -.015em;
+    line-height: 1.2;
+  }
+  .tagline {
+    margin: 2px 0 0;
+    font-size: 11.5px;
+    letter-spacing: .02em;
+    color: var(--muted-2);
+  }
+
+  .auth { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field label {
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+
+  input[type="text"] {
+    width: min(44vw, 300px);
+    min-width: 0;
+    padding: 9px 12px;
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: .02em;
+    color: var(--text);
+    background: #0c141d;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+  }
+  input[type="text"]::placeholder { color: #4d6076; }
+  input[type="text"]:hover { border-color: #2b3d50; }
+
+  select {
+    padding: 8px 34px 8px 12px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--text);
+    background-color: #0c141d;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image:
+      linear-gradient(45deg, transparent 50%, #8fa3b8 50%),
+      linear-gradient(135deg, #8fa3b8 50%, transparent 50%);
+    background-position: calc(100% - 17px) calc(50% + 1px), calc(100% - 12px) calc(50% + 1px);
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+    cursor: pointer;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  select:hover { border-color: #2b3d50; }
+  select option { background: #0c141d; color: var(--text); }
+
+  input[type="text"]:focus-visible,
+  select:focus-visible,
+  button:focus-visible,
+  a:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(79, 209, 197, .22);
+  }
+
+  button {
+    padding: 9px 16px;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 620;
+    letter-spacing: .01em;
+    color: var(--text);
+    border: 1px solid transparent;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: transform .12s ease, background .15s ease, border-color .15s ease, opacity .15s ease;
+  }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .48; cursor: not-allowed; }
+
+  .btn-primary {
+    color: var(--accent-ink);
+    background: linear-gradient(180deg, #63e2d5, #3fbfb4);
+    box-shadow: 0 12px 26px -16px rgba(79, 209, 197, .95);
+  }
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, #74ebde, #4bcbc0); }
+
+  .btn-ghost { background: #101a25; border-color: var(--line); }
+  .btn-ghost:hover:not(:disabled) { background: #16222f; border-color: #2b3d50; }
+
+  /* ---------- progress ---------- */
+
+  .progress {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 2px;
+    z-index: 40;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease;
+  }
+  body.is-busy .progress { opacity: 1; }
+  .progress::after {
+    content: "";
+    display: block;
+    width: 38%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: sweep 1.15s ease-in-out infinite;
+  }
+  @keyframes sweep {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(360%); }
+  }
+
+  /* ---------- main ---------- */
+
+  main {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: clamp(18px, 3.2vw, 32px) clamp(16px, 4vw, 40px) 72px;
+  }
+
+  .hint {
+    margin: 0 0 14px;
+    font-size: 12px;
+    letter-spacing: .01em;
+    color: var(--muted-2);
+  }
+
+  .error {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0 0 16px;
+    padding: 13px 16px;
+    font-size: 14px;
+    color: #ffd9df;
+    background: linear-gradient(180deg, rgba(251, 113, 133, .15), rgba(251, 113, 133, .06));
+    border: 1px solid rgba(251, 113, 133, .42);
+    border-radius: 12px;
+    box-shadow: 0 14px 32px -26px rgba(251, 113, 133, .95);
+  }
+  .error::before {
+    content: "!";
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    font-size: 13px;
+    font-weight: 800;
+    color: #2a0710;
+    background: rgba(251, 113, 133, .92);
+    border-radius: 50%;
+  }
+
+  .status {
+    margin: 0 0 16px;
+    min-height: 18px;
+    font-size: 12.5px;
+    letter-spacing: .02em;
+    color: var(--muted-2);
+  }
+
+  /* ---------- summary ---------- */
+
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+    gap: 12px;
+    margin-bottom: 22px;
+  }
+
+  .card {
+    position: relative;
+    padding: 14px 16px 16px;
+    overflow: hidden;
+    background: linear-gradient(180deg, #121b26, #0e1620);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius);
+    box-shadow: 0 16px 34px -30px rgba(0, 0, 0, .9);
+  }
+  .card::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: var(--card-accent, var(--accent));
+    opacity: .9;
+  }
+
+  .card-label {
+    display: block;
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+
+  .card-value {
+    display: block;
+    margin-top: 8px;
+    font-size: clamp(24px, 3vw, 30px);
+    font-weight: 680;
+    line-height: 1.05;
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  .card--day { --card-accent: var(--sky); }
+  .card--open { --card-accent: var(--accent); }
+  .card--overdue { --card-accent: var(--warn); }
+  .card--exploited { --card-accent: var(--danger); }
+  .card--risk { --card-accent: var(--violet); }
+  .card--risk .card-value { color: #c9bcfd; }
+
+  /* ---------- panel ---------- */
+
+  .panel {
+    overflow: hidden;
+    background: linear-gradient(180deg, rgba(18, 27, 38, .92), rgba(12, 19, 27, .92));
+    border: 1px solid var(--line-soft);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+  }
+
+  .panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 22px;
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .panel-head h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -.01em;
+  }
+  .panel-head .sub {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted-2);
+  }
+
+  .filter { display: flex; align-items: center; gap: 10px; }
+  .filter label {
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+
+  /* ---------- table ---------- */
+
+  .thead,
+  .exposure-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.7fr) minmax(0, 1fr) 4.5rem 6.5rem;
+    gap: 14px;
+    align-items: center;
+    padding: 10px 18px;
+  }
+
+  .thead {
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+    background: rgba(255, 255, 255, .015);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .exposure-row {
+    position: relative;
+    border-bottom: 1px solid rgba(31, 44, 59, .55);
+    transition: background .14s ease;
+  }
+  .exposure-row:last-child { border-bottom: 0; }
+  .exposure-row:hover { background: rgba(79, 209, 197, .045); }
+
+  .exposure-row::before {
+    content: attr(data-ids);
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted-2);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .exposure-row[data-state="exploited"] { box-shadow: inset 3px 0 0 var(--danger); }
+  .exposure-row[data-state="overdue"] { box-shadow: inset 3px 0 0 var(--warn); }
+  .exposure-row[data-state="open"] { box-shadow: inset 3px 0 0 rgba(125, 211, 252, .45); }
+
+  .cell { min-width: 0; overflow-wrap: anywhere; }
+
+  .cell-package {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: #dbe7f3;
+  }
+  .cell-version {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .cell-due {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: #cfdcea;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cell-state {
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 680;
+    letter-spacing: .02em;
+    border: 1px solid transparent;
+    border-radius: 999px;
+  }
+  .cell-state::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .cell-state[data-state="exploited"] {
+    color: #ffb3c0;
+    background: rgba(251, 113, 133, .14);
+    border-color: rgba(251, 113, 133, .35);
+  }
+  .cell-state[data-state="overdue"] {
+    color: #ffd98a;
+    background: rgba(251, 191, 36, .13);
+    border-color: rgba(251, 191, 36, .32);
+  }
+  .cell-state[data-state="open"] {
+    color: #a9e2ff;
+    background: rgba(125, 211, 252, .12);
+    border-color: rgba(125, 211, 252, .28);
+  }
+
+  .empty {
+    margin: 0;
+    padding: 38px 18px;
+    font-size: 13.5px;
+    text-align: center;
+    color: var(--muted-2);
+  }
+
+  .more {
+    margin: 0;
+    padding: 12px 18px;
+    font-size: 12px;
+    color: var(--muted-2);
+    background: rgba(255, 255, 255, .012);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .locked {
+    margin: 0;
+    padding: 44px 18px;
+    font-size: 13.5px;
+    text-align: center;
+    color: var(--muted-2);
+  }
+  .locked::before {
+    content: "";
+    display: block;
+    width: 34px;
+    height: 34px;
+    margin: 0 auto 12px;
+    border: 1px dashed #2b3d50;
+    border-radius: 10px;
+    background: radial-gradient(circle at 50% 42%, rgba(79, 209, 197, .18), transparent 72%);
+  }
+
+  /* ---------- responsive ---------- */
+
+  @media (max-width: 760px) {
+    .topbar { position: static; }
+    .auth { width: 100%; }
+    .field { flex: 1 1 100%; }
+    input[type="text"] { width: 100%; }
+    .auth .btn-primary,
+    .auth .btn-ghost { flex: 1 1 auto; }
+
+    .thead { display: none; }
+
+    .exposure-row {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 6px 14px;
+      padding: 14px 16px 14px 18px;
+    }
+    .exposure-row::before {
+      grid-column: 1 / -1;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .cell-package { grid-column: 1 / -1; font-size: 13.5px; }
+    .cell-version { grid-column: 1; }
+    .cell-due { grid-column: 2; }
+    .cell-state { grid-column: 3; }
+
+    .cell-version::before {
+      content: "v ";
+      color: var(--muted-2);
+    }
+    .cell-due::before {
+      content: "due ";
+      font-size: 11px;
+      color: var(--muted-2);
+    }
+  }
+
+  @media (max-width: 520px) {
+    .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card--risk { grid-column: 1 / -1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .001ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="progress" aria-hidden="true"></div>
+<a class="skip" href="#main">Skip to fleet</a>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div class="brand-text">
+      <h1>Exposure</h1>
+      <p class="tagline">Security operations workspace</p>
+    </div>
+  </div>
+
+  <form class="auth" id="auth-form" novalidate>
+    <div class="field">
+      <label for="dashboard-token">Ops token</label>
+      <input id="dashboard-token" data-testid="dashboard-token" type="text" name="token"
+             autocomplete="off" autocapitalize="off" spellcheck="false"
+             aria-describedby="token-hint" placeholder="paste ops token" />
+    </div>
+    <button id="dashboard-open" data-testid="dashboard-open" class="btn-primary" type="submit">Open fleet</button>
+    <button id="dashboard-refresh" data-testid="dashboard-refresh" class="btn-ghost" type="button">Refresh</button>
+  </form>
+</header>
+
+<main id="main">
+  <p class="hint" id="token-hint">Ops tokens are held in memory for this tab only — nothing is written to storage.</p>
+
+  <div id="dashboard-error" data-testid="dashboard-error" class="error" role="alert" hidden></div>
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+
+  <section id="fleet" class="summary" aria-label="Fleet summary" hidden>
+    <article class="card card--day">
+      <span class="card-label">Day</span>
+      <span class="card-value" id="summary-day" data-testid="summary-day"></span>
+    </article>
+    <article class="card card--open">
+      <span class="card-label">Open exposures</span>
+      <span class="card-value" id="summary-open-exposures" data-testid="summary-open-exposures"></span>
+    </article>
+    <article class="card card--overdue">
+      <span class="card-label">Overdue</span>
+      <span class="card-value" id="summary-overdue" data-testid="summary-overdue"></span>
+    </article>
+    <article class="card card--exploited">
+      <span class="card-label">Exploited open</span>
+      <span class="card-value" id="summary-exploited-open" data-testid="summary-exploited-open"></span>
+    </article>
+    <article class="card card--risk">
+      <span class="card-label">Risk</span>
+      <span class="card-value" id="summary-risk" data-testid="summary-risk"></span>
+    </article>
+  </section>
+
+  <section class="panel" aria-labelledby="panel-title">
+    <div class="panel-head">
+      <div>
+        <h2 id="panel-title">Open exposures</h2>
+        <p class="sub">First 50 by deployment, then advisory.</p>
+      </div>
+      <div class="filter">
+        <label for="exposures-ecosystem">Ecosystem</label>
+        <select id="exposures-ecosystem" data-testid="exposures-ecosystem">
+          <option value="">All ecosystems</option>
+          <option value="plain">plain</option>
+          <option value="wren">wren</option>
+          <option value="heron">heron</option>
+          <option value="crane">crane</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="fleet-body" hidden>
+      <div class="table" role="table" aria-label="Open exposures">
+        <div class="thead" role="row">
+          <span role="columnheader">Deployment / advisory</span>
+          <span role="columnheader">Package</span>
+          <span role="columnheader">Version</span>
+          <span role="columnheader">Due</span>
+          <span role="columnheader">State</span>
+        </div>
+        <div id="exposures" data-testid="exposures" role="rowgroup"></div>
+      </div>
+      <p id="exposures-empty" class="empty" hidden></p>
+      <p id="exposures-more" class="more" hidden></p>
+    </div>
+
+    <p id="locked" class="locked">No fleet data is shown until an ops token is accepted.</p>
+  </section>
+</main>
+
+<noscript>
+  <p style="padding:0 40px 40px;color:#93a6bb">This dashboard needs JavaScript to read the fleet.</p>
+</noscript>
+
+<script>
+(function () {
+  'use strict';
+
+  var LIMIT = 50;
+
+  function byId(id) { return document.getElementById(id); }
+
+  var els = {
+    form: byId('auth-form'),
+    token: byId('dashboard-token'),
+    open: byId('dashboard-open'),
+    refresh: byId('dashboard-refresh'),
+    error: byId('dashboard-error'),
+    status: byId('status'),
+    fleet: byId('fleet'),
+    body: byId('fleet-body'),
+    locked: byId('locked'),
+    eco: byId('exposures-ecosystem'),
+    rows: byId('exposures'),
+    empty: byId('exposures-empty'),
+    more: byId('exposures-more'),
+    day: byId('summary-day'),
+    openCount: byId('summary-open-exposures'),
+    overdue: byId('summary-overdue'),
+    exploited: byId('summary-exploited-open'),
+    risk: byId('summary-risk')
+  };
+
+  var token = '';          // in memory only, never persisted
+  var authed = false;
+  var generation = 0;
+  var controller = null;
+
+  function LoadError(message, kind) {
+    var error = new Error(message);
+    error.name = 'LoadError';
+    error.kind = kind || 'http';
+    return error;
+  }
+
+  function setStatus(message) {
+    els.status.textContent = message || '';
+  }
+
+  function showError(message) {
+    els.error.textContent = message;
+    els.error.hidden = false;
+  }
+
+  function clearError() {
+    els.error.textContent = '';
+    els.error.hidden = true;
+  }
+
+  function setBusy(on, label) {
+    els.open.disabled = on;
+    els.refresh.disabled = on;
+    document.body.classList.toggle('is-busy', on);
+    if (on) { setStatus(label || 'Loading…'); }
+  }
+
+  function hideFleet() {
+    authed = false;
+    els.fleet.hidden = true;
+    els.body.hidden = true;
+    els.locked.hidden = false;
+    els.rows.replaceChildren();
+    els.empty.hidden = true;
+    els.empty.textContent = '';
+    els.more.hidden = true;
+    els.more.textContent = '';
+    els.day.textContent = '';
+    els.openCount.textContent = '';
+    els.overdue.textContent = '';
+    els.exploited.textContent = '';
+    els.risk.textContent = '';
+  }
+
+  function showFleet() {
+    els.fleet.hidden = false;
+    els.body.hidden = false;
+    els.locked.hidden = true;
+  }
+
+  function intText(value) {
+    var number = typeof value === 'number' ? value : Number(value);
+    if (!isFinite(number)) { return '0'; }
+    return String(Math.trunc(number));
+  }
+
+  function text(value) {
+    return value === null || value === undefined ? '' : String(value);
+  }
+
+  function exposuresPath(ecosystem) {
+    var path = '/exposures?limit=' + LIMIT;
+    if (ecosystem) { path += '&ecosystem=' + encodeURIComponent(ecosystem); }
+    return path;
+  }
+
+  function fetchJson(path, bearer, signal) {
+    return fetch(path, {
+      method: 'GET',
+      headers: { 'Authorization': 'Bearer ' + bearer, 'Accept': 'application/json' },
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: signal
+    }).catch(function (error) {
+      if (error && error.name === 'AbortError') { throw error; }
+      throw LoadError('Could not reach the server. Check your connection and try again.', 'network');
+    }).then(function (response) {
+      return response.json().catch(function () { return null; }).then(function (body) {
+        if (!response.ok) {
+          var detail = body && body.error && typeof body.error.message === 'string'
+            ? body.error.message : '';
+          if (response.status === 401 || response.status === 403) {
+            throw LoadError(detail
+              ? 'Access denied — ' + detail
+              : 'Access denied — that ops token was not accepted.', 'auth');
+          }
+          throw LoadError('The server refused the request (HTTP ' + response.status + ')'
+            + (detail ? ': ' + detail : '.'), 'http');
+        }
+        if (!body || typeof body !== 'object') {
+          throw LoadError('The server returned an unexpected response.', 'shape');
+        }
+        return body;
+      });
+    });
+  }
+
+  function renderSummary(summary) {
+    var data = summary && typeof summary === 'object' ? summary : {};
+    els.day.textContent = intText(data.day);
+    els.openCount.textContent = intText(data.open_exposures);
+    els.overdue.textContent = intText(data.overdue);
+    els.exploited.textContent = intText(data.exploited_open);
+    els.risk.textContent = intText(data.risk);
+  }
+
+  function buildRow(item) {
+    var deploymentId = text(item.deployment_id);
+    var advisoryId = text(item.advisory_id);
+    var prefix = 'exposure-' + deploymentId + '/' + advisoryId;
+    var state = item.exploited === true ? 'exploited'
+      : (item.overdue === true ? 'overdue' : 'open');
+
+    var row = document.createElement('div');
+    row.className = 'exposure-row';
+    row.setAttribute('role', 'row');
+    row.setAttribute('data-testid', prefix);
+    row.setAttribute('data-state', state);
+    row.setAttribute('data-ids', deploymentId + ' / ' + advisoryId);
+    row.title = deploymentId + ' / ' + advisoryId;
+
+    var pkg = document.createElement('div');
+    pkg.className = 'cell cell-package';
+    pkg.setAttribute('role', 'cell');
+    pkg.setAttribute('data-testid', prefix + '-package');
+    pkg.textContent = text(item.ecosystem) + ' ' + text(item.package);
+
+    var version = document.createElement('div');
+    version.className = 'cell cell-version';
+    version.setAttribute('role', 'cell');
+    version.setAttribute('data-testid', prefix + '-version');
+    version.textContent = text(item.version);
+
+    var due = document.createElement('div');
+    due.className = 'cell cell-due';
+    due.setAttribute('role', 'cell');
+    due.setAttribute('data-testid', prefix + '-due');
+    due.textContent = intText(item.fix_by);
+
+    var stateEl = document.createElement('div');
+    stateEl.className = 'cell cell-state';
+    stateEl.setAttribute('role', 'cell');
+    stateEl.setAttribute('data-testid', prefix + '-state');
+    stateEl.setAttribute('data-state', state);
+    stateEl.textContent = state;
+
+    row.appendChild(pkg);
+    row.appendChild(version);
+    row.appendChild(due);
+    row.appendChild(stateEl);
+    return row;
+  }
+
+  function renderExposures(page) {
+    var list = page.exposures;
+    var fragment = document.createDocumentFragment();
+    var shown = 0;
+
+    for (var index = 0; index < list.length && shown < LIMIT; index += 1) {
+      var item = list[index];
+      if (!item || typeof item !== 'object') { continue; }
+      fragment.appendChild(buildRow(item));
+      shown += 1;
+    }
+    els.rows.replaceChildren(fragment);
+
+    var ecosystem = els.eco.value;
+    if (shown === 0) {
+      els.empty.textContent = ecosystem
+        ? 'No open exposures in the ' + ecosystem + ' ecosystem.'
+        : 'No open exposures right now.';
+      els.empty.hidden = false;
+    } else {
+      els.empty.textContent = '';
+      els.empty.hidden = true;
+    }
+
+    if (page.has_more === true) {
+      els.more.textContent = 'Showing the first ' + LIMIT + ' open exposures — more remain.';
+      els.more.hidden = false;
+    } else {
+      els.more.textContent = '';
+      els.more.hidden = true;
+    }
+  }
+
+  function loadFleet(mode) {
+    var gen = ++generation;
+    if (controller) { try { controller.abort(); } catch (ignored) { /* already done */ } }
+    controller = new AbortController();
+    var signal = controller.signal;
+    var bearer = token;
+    var ecosystem = els.eco.value;
+
+    clearError();
+    setBusy(true, mode === 'filter' ? 'Filtering exposures…' : 'Loading fleet…');
+
+    Promise.all([
+      fetchJson('/summary', bearer, signal),
+      fetchJson(exposuresPath(ecosystem), bearer, signal)
+    ]).then(function (results) {
+      if (gen !== generation) { return; }
+      var summary = results[0];
+      var page = results[1];
+      if (!page || !Array.isArray(page.exposures)) {
+        throw LoadError('The server returned an unexpected response.', 'shape');
+      }
+      renderSummary(summary);
+      renderExposures(page);
+      authed = true;
+      showFleet();
+      setBusy(false);
+      setStatus('Fleet loaded · day ' + intText(summary.day)
+        + ' · ' + intText(summary.open_exposures) + ' open exposures');
+    }).catch(function (error) {
+      if (gen !== generation) { return; }
+      if (error && error.name === 'AbortError') { return; }
+      hideFleet();
+      setBusy(false);
+      setStatus('');
+      showError(error && error.message
+        ? error.message
+        : 'Something went wrong while loading the fleet. Try again.');
+    });
+  }
+
+  function currentToken() {
+    var typed = els.token.value.trim();
+    if (typed) { token = typed; }
+    return token;
+  }
+
+  function start() {
+    var bearer = currentToken();
+    if (!bearer) {
+      hideFleet();
+      setStatus('');
+      showError('Enter an ops token to open the fleet.');
+      els.token.focus();
+      return;
+    }
+    loadFleet('open');
+  }
+
+  els.form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    start();
+  });
+
+  // The button is a submit button so Enter in the token field works; cancelling
+  // the click keeps a mouse press from also firing the form's submit handler.
+  els.open.addEventListener('click', function (event) {
+    event.preventDefault();
+    start();
+  });
+
+  els.refresh.addEventListener('click', function () {
+    start();
+  });
+
+  els.eco.addEventListener('change', function () {
+    if (!authed) { return; }
+    loadFleet('filter');
+  });
+}());
+</script>
+</body>
+</html>
