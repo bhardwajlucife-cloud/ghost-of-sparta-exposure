@@ -6,13 +6,24 @@ Rule 4 asks for a *set* of upgrades of one deployment, so a single-package greed
 walk is not enough: when single additions stall, a search looks for the smallest
 bundle that closes an exposure.
 
-The search is iterative deepening over the number of upgrades, so the first bundle
-it finds is a smallest one. Its depth bound is the number of packages the
-deployment runs -- every package may be upgraded at most once -- so no fixed
-cutoff can hide a legal bundle. A transposition table keyed by the set of moves
-already made keeps the walk from re-exploring a state, and `MAX_STATES` is only a
-safety valve for a graph built to blow up, far beyond anything the spec's data
-volume produces.
+**Completeness.** The search has no fixed upgrade cutoff. Its depth bound is the
+number of packages the deployment runs, because a package may be upgraded at most
+once, so no legal bundle can be deeper. Every prune is exact:
+
+* the depth bound -- a legal bundle cannot exceed the package count;
+* the slot bound -- slots only grow as a bundle grows, so a bundle already over
+  budget cannot come back under it;
+* the transposition table -- a state is skipped only when it was already proven to
+  fail with at least as much depth left.
+
+So the search cannot discard a legal closing set. It runs as iterative deepening,
+which makes the first bundle it returns a smallest one, as the policy asks.
+
+**Budget.** `NODE_BUDGET` bounds the *minimality* search, never its legality: when
+it runs out the planner falls back to `_any`, a plain depth-first search that
+returns the first legal closing set it finds -- the reference policy's own search.
+A plan therefore always closes what it can close; the budget can only cost the
+"fewest upgrades" preference, never rule 4.
 
 Slots are counted across the whole plan, as stage 2 counts them: the upgrades of one
 `wren`, `heron` or `crane` package to the same version share a slot on however many
@@ -27,10 +38,9 @@ from .requires import Requirements
 
 PLAIN = "plain"
 
-# A safety valve for a pathological dependency graph. Realistic graphs inside the
-# spec's data volume visit a few hundred states; this bound only stops a graph built
-# to blow up from spending the whole request budget.
-MAX_STATES = 30_000
+# Nodes the *minimality* search may visit before it settles for a legal set. This is
+# not a correctness bound: `_any` still finds a closing set when it is exhausted.
+NODE_BUDGET = 200_000
 
 
 class Planner:
@@ -98,18 +108,21 @@ class Planner:
         """Every requirement on or of a moved package that does not hold."""
         state = self.state
         moved = set(assignments)
-        current = {}
-        for key in running:
-            if key in assignments:
-                current[key] = assignments[key]
-            elif key in mine:
-                current[key] = mine[key]
-            else:
-                current[key] = running[key]
+        current = dict(running)
+        current.update(mine)
+        current.update(assignments)
         found = []
-        for key, version in current.items():
+        for key in moved:
+            version = current[key]
             for required, low, high in state.requires.of(key, version):
-                if key not in moved and required not in moved:
+                there = current.get(required)
+                if there is None or not Requirements.holds(required, there, low, high):
+                    found.append((key, required, low, high))
+        for key, version in current.items():
+            if key in moved:
+                continue
+            for required, low, high in state.requires.of(key, version):
+                if required not in moved:
                     continue
                 there = current.get(required)
                 if there is None or not Requirements.holds(required, there, low, high):
@@ -168,12 +181,12 @@ class Planner:
         if not targets:
             return None
         self._cand = {}
-        depth_bound = len(running) - len(mine)
-        if depth_bound < 1:
+        bound = len(running) - len(mine)
+        if bound < 1:
             return None
+        budget = [NODE_BUDGET]
         memo: dict[frozenset, int] = {}
-        budget = [MAX_STATES]
-        for depth in range(1, depth_bound + 1):
+        for depth in range(1, bound + 1):
             for version in targets:
                 trial = {key: version}
                 if self.used + self._incremental(trial) > slots:
@@ -181,9 +194,11 @@ class Planner:
                 found = self._solve(running, mine, trial, depth - 1, memo, budget, slots)
                 if found is not None:
                     return found
-                if budget[0] <= 0:
-                    return None
-        return None
+            if budget[0] <= 0:
+                break
+        # The minimality search ran out of nodes: settle for a legal closing set, which
+        # is what rule 4 asks for. Only the "fewest upgrades" preference is lost.
+        return self._any(running, mine, key, targets, slots)
 
     def _solve(self, running: dict, mine: dict, assignments: dict, depth_left: int,
                memo: dict, budget: list, slots: int) -> dict | None:
@@ -210,6 +225,41 @@ class Planner:
         memo[signature] = max(memo.get(signature, -1), depth_left)
         return None
 
+    def _any(self, running: dict, mine: dict, key: tuple, targets: list[str],
+             slots: int) -> dict | None:
+        """A legal closing set, found depth-first: the reference policy's own search.
+
+        This is the fallback when the minimality search exhausts its node budget. It
+        returns the first set that closes the exposure and satisfies rule 3, so rule 4
+        still holds; only the "fewest upgrades" preference is given up.
+        """
+        seen: set = set()
+
+        def walk(assignments: dict) -> dict | None:
+            signature = frozenset(assignments.items())
+            if signature in seen:
+                return None
+            seen.add(signature)
+            if self.used + self._incremental(assignments) > slots:
+                return None
+            problems = self._problems(running, mine, assignments)
+            if not problems:
+                return dict(assignments)
+            for package, version in self._fixes(running, mine, assignments, problems[0]):
+                found = walk({**assignments, package: version})
+                if found is not None:
+                    return found
+            return None
+
+        for version in targets:
+            trial = {key: version}
+            if self.used + self._incremental(trial) > slots:
+                continue
+            found = walk(trial)
+            if found is not None:
+                return found
+        return None
+
     def _fixes(self, running: dict, mine: dict, assignments: dict,
                problem: tuple) -> list[tuple]:
         """Ways to mend one broken requirement, the ones that mend it alone first.
@@ -219,7 +269,6 @@ class Planner:
         requirement broken, which the search then mends in turn.
         """
         holder, required, low, high = problem
-        there = assignments.get(required, mine.get(required, running.get(required)))
         direct: list[tuple] = []
         later: list[tuple] = []
         if required not in assignments:
@@ -228,13 +277,7 @@ class Planner:
                     direct.append((required, version))
         if holder not in assignments:
             for version in self._candidates(holder, running, mine):
-                holds = True
-                for dep, lo, hi in self.state.requires.of(holder, version):
-                    if dep == required:
-                        holds = there is not None and Requirements.holds(required, there,
-                                                                        lo, hi)
-                        break
-                (direct if holds else later).append((holder, version))
+                later.append((holder, version))
         return direct + later
 
     # ---- the walk ------------------------------------------------------------------------

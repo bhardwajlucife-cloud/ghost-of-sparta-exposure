@@ -476,19 +476,32 @@ def test_the_bundle_search_stays_within_the_plan_budget(service, act):
     assert elapsed < 1.0, f"planning took {elapsed:.3f}s"
 
 
-def test_the_state_budget_is_a_safety_valve_not_a_correctness_bound(service, act, monkeypatch):
-    """With the valve squeezed shut the search gives up rather than hanging; with it open
-    the same fleet plans. Correctness comes from the depth bound, not the valve."""
+def test_an_exhausted_node_budget_still_returns_a_legal_closing_set(service, act, monkeypatch):
+    """The node budget bounds minimality, never legality.
+
+    With the budget squeezed to one node the minimality search gives up, and the
+    fallback depth-first search must still return a set that closes the exposure and
+    satisfies rule 3 -- so rule 4 holds either way. Only "fewest upgrades" may be lost.
+    """
     from app import planner as planner_module
     names = many_clients(service, act, 5)
-    monkeypatch.setattr(planner_module, "MAX_STATES", 1)
+    monkeypatch.setattr(planner_module, "NODE_BUDGET", 1)
     status, body = act.plan(7, 6)
-    assert status == 201 and body["plan"]["upgrades"] == []
-    monkeypatch.setattr(planner_module, "MAX_STATES", 30_000)
-    status, body = act.plan(14, 6)   # day 14 is in d1's window [0]; day 8 is not
-    assert status == 201 and len(body["plan"]["upgrades"]) == 6
+    assert status == 201
+    got = {(u["package"], u["version"]) for u in body["plan"]["upgrades"]}
+    assert got == {("libz", "1.1.0"), *{(name, "2.0.0") for name in names}}
+
+
+def test_the_node_budget_does_not_change_the_ordinary_result(service, act, monkeypatch):
+    """A generous budget and a squeezed one agree on a small fleet: the fallback is a
+    safety net, not a different policy."""
+    from app import planner as planner_module
+    bundle_fleet(service, act)
+    monkeypatch.setattr(planner_module, "NODE_BUDGET", 1)
+    status, body = act.plan(0, 3)
+    assert status == 201
     assert {(u["package"], u["version"]) for u in body["plan"]["upgrades"]} == {
-        ("libz", "1.1.0"), *{(name, "2.0.0") for name in names}}
+        ("libz", "1.1.0"), ("api", "2.0.0"), ("worker", "2.0.0")}
 
 
 def test_a_cycle_does_not_trap_the_bundle_search(service, act):
