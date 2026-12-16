@@ -417,3 +417,91 @@ def test_requirements_and_history_survive_a_restart(service, act, ops, tmp_path)
     fresh = reopened.client("ops-token")
     assert fresh.get("/exposures", as_of=0)[1]["exposures"][0]["via"] == ["api", "worker"]
     assert fresh.get("/deployments/d3", as_of=0)[1]["deployment"]["last_scan_day"] == 0
+
+
+# ---- rule 4 completeness (regressions) ------------------------------------------------
+
+def many_clients(service, act, count):
+    """`libz` plus `count` clients, every client pinning `libz` below `1.1.0`."""
+    assert wren(act, "libz", "1.0.0")[0] == 201
+    assert wren(act, "libz", "1.1.0")[0] == 201
+    names = [f"client{i}" for i in range(count)]
+    for name in names:
+        assert wren(act, name, "1.0.0", ("libz", None, "1.1.0"))[0] == 201
+        assert wren(act, name, "2.0.0", ("libz", "1.1.0", None))[0] == 201
+    assert act.advise(ecosystem="wren", package="libz",
+                      ranges=[{"introduced": None, "fixed": "1.1.0"}])[0] == 201
+    assert scan(act, "d1", libz="1.0.0", **{name: "1.0.0" for name in names})[0] == 200
+    return names
+
+
+def test_six_upgrades_close_an_exposure_that_five_slots_cannot(service, act):
+    """The regression: a bundle of six is legal, so rule 4 forbids an empty plan at six
+    slots. A fixed five-upgrade cutoff hid it."""
+    names = many_clients(service, act, 5)
+    assert rows(service.client("ops-token"))[0][0]["via"] == names
+    status, body = act.plan(7, 6)
+    assert status == 201
+    got = {(u["package"], u["version"]) for u in body["plan"]["upgrades"]}
+    assert got == {("libz", "1.1.0"), *{(name, "2.0.0") for name in names}}
+    assert len(body["plan"]["upgrades"]) == 6
+
+
+def test_five_slots_leave_the_six_upgrade_bundle_alone(service, act):
+    """The same fleet with one slot fewer: no set fits, so an empty plan is correct."""
+    many_clients(service, act, 5)
+    status, body = act.plan(7, 5)
+    assert status == 201 and body["plan"]["upgrades"] == []
+
+
+def test_a_bundle_larger_than_any_fixed_cutoff_is_found(service, act):
+    """Twelve clients: a thirteen-upgrade bundle, well past any constant a planner might
+    hard-code. The depth bound is the deployment's package count, not a magic number."""
+    names = many_clients(service, act, 12)
+    status, body = act.plan(7, 13)
+    assert status == 201
+    assert len(body["plan"]["upgrades"]) == 13
+    assert {(u["package"], u["version"]) for u in body["plan"]["upgrades"]} == {
+        ("libz", "1.1.0"), *{(name, "2.0.0") for name in names}}
+
+
+def test_the_bundle_search_stays_within_the_plan_budget(service, act):
+    """A wide graph must not spend the request budget: the search is memoised and pruned."""
+    import time
+    many_clients(service, act, 20)
+    started = time.monotonic()
+    status, body = act.plan(7, 21)
+    elapsed = time.monotonic() - started
+    assert status == 201 and len(body["plan"]["upgrades"]) == 21
+    assert elapsed < 1.0, f"planning took {elapsed:.3f}s"
+
+
+def test_the_state_budget_is_a_safety_valve_not_a_correctness_bound(service, act, monkeypatch):
+    """With the valve squeezed shut the search gives up rather than hanging; with it open
+    the same fleet plans. Correctness comes from the depth bound, not the valve."""
+    from app import planner as planner_module
+    names = many_clients(service, act, 5)
+    monkeypatch.setattr(planner_module, "MAX_STATES", 1)
+    status, body = act.plan(7, 6)
+    assert status == 201 and body["plan"]["upgrades"] == []
+    monkeypatch.setattr(planner_module, "MAX_STATES", 30_000)
+    status, body = act.plan(14, 6)   # day 14 is in d1's window [0]; day 8 is not
+    assert status == 201 and len(body["plan"]["upgrades"]) == 6
+    assert {(u["package"], u["version"]) for u in body["plan"]["upgrades"]} == {
+        ("libz", "1.1.0"), *{(name, "2.0.0") for name in names}}
+
+
+def test_a_cycle_does_not_trap_the_bundle_search(service, act):
+    """`a` and `b` require each other; the search must terminate and still plan."""
+    assert wren(act, "libz", "1.0.0")[0] == 201
+    assert wren(act, "libz", "1.1.0")[0] == 201
+    assert wren(act, "a", "1.0.0", ("b", None, None), ("libz", None, "1.1.0"))[0] == 201
+    assert wren(act, "b", "1.0.0", ("a", None, None))[0] == 201
+    assert wren(act, "a", "2.0.0", ("b", None, None), ("libz", "1.1.0", None))[0] == 201
+    assert act.advise(ecosystem="wren", package="libz",
+                      ranges=[{"introduced": None, "fixed": "1.1.0"}])[0] == 201
+    assert scan(act, "d1", a="1.0.0", b="1.0.0", libz="1.0.0")[0] == 200
+    status, body = act.plan(7, 2)
+    assert status == 201
+    assert {(u["package"], u["version"]) for u in body["plan"]["upgrades"]} == {
+        ("libz", "1.1.0"), ("a", "2.0.0")}

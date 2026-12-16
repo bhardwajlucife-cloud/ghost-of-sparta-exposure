@@ -3,8 +3,16 @@
 A deployment's upgrades are carried out together, so a candidate upgrade is allowed
 only when every requirement of, and on, each upgraded package holds afterwards.
 Rule 4 asks for a *set* of upgrades of one deployment, so a single-package greedy
-walk is not enough: when single additions stall, a bounded breadth-first search
-looks for the smallest bundle that closes an exposure.
+walk is not enough: when single additions stall, a search looks for the smallest
+bundle that closes an exposure.
+
+The search is iterative deepening over the number of upgrades, so the first bundle
+it finds is a smallest one. Its depth bound is the number of packages the
+deployment runs -- every package may be upgraded at most once -- so no fixed
+cutoff can hide a legal bundle. A transposition table keyed by the set of moves
+already made keeps the walk from re-exploring a state, and `MAX_STATES` is only a
+safety valve for a graph built to blow up, far beyond anything the spec's data
+volume produces.
 
 Slots are counted across the whole plan, as stage 2 counts them: the upgrades of one
 `wren`, `heron` or `crane` package to the same version share a slot on however many
@@ -19,8 +27,10 @@ from .requires import Requirements
 
 PLAIN = "plain"
 
-MAX_BUNDLE = 5          # upgrades in one bundle: enough for a client pair and its library
-MAX_STATES = 4000       # states one bundle search may visit, so planning stays under 1 s
+# A safety valve for a pathological dependency graph. Realistic graphs inside the
+# spec's data volume visit a few hundred states; this bound only stops a graph built
+# to blow up from spending the whole request budget.
+MAX_STATES = 30_000
 
 
 class Planner:
@@ -33,6 +43,7 @@ class Planner:
         self.groups: set[tuple] = set()       # (ecosystem, package, order) already taken
         self.plain = 0                        # `plain` upgrades already taken
         self.used = 0
+        self._cand: dict[tuple, list[str]] = {}
 
     # ---- slots (stage 2, "Plans") --------------------------------------------------------
 
@@ -83,17 +94,43 @@ class Planner:
                     return key, required, low, high
         return None
 
+    def _problems(self, running: dict, mine: dict, assignments: dict) -> list[tuple]:
+        """Every requirement on or of a moved package that does not hold."""
+        state = self.state
+        moved = set(assignments)
+        current = {}
+        for key in running:
+            if key in assignments:
+                current[key] = assignments[key]
+            elif key in mine:
+                current[key] = mine[key]
+            else:
+                current[key] = running[key]
+        found = []
+        for key, version in current.items():
+            for required, low, high in state.requires.of(key, version):
+                if key not in moved and required not in moved:
+                    continue
+                there = current.get(required)
+                if there is None or not Requirements.holds(required, there, low, high):
+                    found.append((key, required, low, high))
+        return found
+
     # ---- candidate versions --------------------------------------------------------------
 
-    def _newer(self, key: tuple, running: dict, chosen: dict) -> list[str]:
+    def _candidates(self, key: tuple, running: dict, mine: dict) -> list[str]:
         """Released, unyanked versions of `key` newer than the one the deployment runs."""
-        state = self.state
-        if key not in running or key in chosen:
-            return []
-        at = state.at(key, running[key])
-        found = [text for text in state.releases.get(key, ())
-                 if not state.yanked(key, text) and state.at(key, text) > at]
-        found.sort(key=lambda text: state.at(key, text))
+        cached = self._cand.get(key)
+        if cached is not None:
+            return cached
+        if key not in running or key in mine:
+            found: list[str] = []
+        else:
+            at = self.state.at(key, running[key])
+            found = [text for text in self.state.releases.get(key, ())
+                     if not self.state.yanked(key, text) and self.state.at(key, text) > at]
+            found.sort(key=lambda text: self.state.at(key, text))
+        self._cand[key] = found
         return found
 
     def _closing(self, advisory_id: str, key: tuple, running: dict) -> list[str]:
@@ -130,43 +167,75 @@ class Planner:
         targets = self._closing(advisory_id, key, running)
         if not targets:
             return None
-        frontier = [{key: version} for version in targets]
-        seen: set = set()
-        for _depth in range(1, MAX_BUNDLE + 1):
-            following = []
-            for local in frontier:
-                signature = frozenset(local.items())
-                if signature in seen:
+        self._cand = {}
+        depth_bound = len(running) - len(mine)
+        if depth_bound < 1:
+            return None
+        memo: dict[frozenset, int] = {}
+        budget = [MAX_STATES]
+        for depth in range(1, depth_bound + 1):
+            for version in targets:
+                trial = {key: version}
+                if self.used + self._incremental(trial) > slots:
                     continue
-                seen.add(signature)
-                if len(seen) > MAX_STATES:
+                found = self._solve(running, mine, trial, depth - 1, memo, budget, slots)
+                if found is not None:
+                    return found
+                if budget[0] <= 0:
                     return None
-                if self.used + self._incremental(local) > slots:
-                    continue
-                problem = self.broken(deployment_id, {**mine, **local})
-                if problem is None:
-                    return local
-                holder, required, low, high = problem
-                for package, version in self._options(running, mine, local, required,
-                                                      holder, low, high):
-                    following.append({**local, package: version})
-            if not following:
-                return None
-            frontier = following
         return None
 
-    def _options(self, running: dict, mine: dict, local: dict, required: tuple,
-                 holder: tuple, low, high) -> list[tuple]:
-        """Ways to mend one broken requirement: move the required package into range, or
-        move the package that requires it to any newer release."""
-        found = []
-        for version in self._newer(required, running, mine):
-            if required not in local and Requirements.holds(required, version, low, high):
-                found.append((required, version))
-        for version in self._newer(holder, running, mine):
-            if holder not in local:
-                found.append((holder, version))
-        return found
+    def _solve(self, running: dict, mine: dict, assignments: dict, depth_left: int,
+               memo: dict, budget: list, slots: int) -> dict | None:
+        """The smallest set of further upgrades that mends every broken requirement."""
+        signature = frozenset(assignments.items())
+        if memo.get(signature, -1) >= depth_left:
+            return None
+        budget[0] -= 1
+        if budget[0] <= 0:
+            return None
+        problems = self._problems(running, mine, assignments)
+        if not problems:
+            return dict(assignments)
+        if depth_left <= 0:
+            memo[signature] = max(memo.get(signature, -1), depth_left)
+            return None
+        for package, version in self._fixes(running, mine, assignments, problems[0]):
+            trial = {**assignments, package: version}
+            if self.used + self._incremental(trial) > slots:
+                continue
+            found = self._solve(running, mine, trial, depth_left - 1, memo, budget, slots)
+            if found is not None:
+                return found
+        memo[signature] = max(memo.get(signature, -1), depth_left)
+        return None
+
+    def _fixes(self, running: dict, mine: dict, assignments: dict,
+               problem: tuple) -> list[tuple]:
+        """Ways to mend one broken requirement, the ones that mend it alone first.
+
+        Either the required package moves into the range, or the package that requires
+        it moves to a newer release. Both are one upgrade; the second may leave the
+        requirement broken, which the search then mends in turn.
+        """
+        holder, required, low, high = problem
+        there = assignments.get(required, mine.get(required, running.get(required)))
+        direct: list[tuple] = []
+        later: list[tuple] = []
+        if required not in assignments:
+            for version in self._candidates(required, running, mine):
+                if Requirements.holds(required, version, low, high):
+                    direct.append((required, version))
+        if holder not in assignments:
+            for version in self._candidates(holder, running, mine):
+                holds = True
+                for dep, lo, hi in self.state.requires.of(holder, version):
+                    if dep == required:
+                        holds = there is not None and Requirements.holds(required, there,
+                                                                        lo, hi)
+                        break
+                (direct if holds else later).append((holder, version))
+        return direct + later
 
     # ---- the walk ------------------------------------------------------------------------
 
