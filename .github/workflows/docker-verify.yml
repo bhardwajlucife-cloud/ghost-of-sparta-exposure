@@ -1,0 +1,49 @@
+name: Exposure Docker Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout submission repository
+        uses: actions/checkout@v4
+        with:
+          path: submission
+
+      - name: Checkout Starfield Buildathon harness
+        uses: actions/checkout@v4
+        with:
+          repository: band-ai/starfield-buildathon-2026
+          path: challenge
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install harness dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r challenge/harness/requirements.txt
+
+      - name: Run harness check (Gates 1, 2, 4 & layout)
+        working-directory: challenge
+        run: |
+          python -m harness check --track exposure ../submission
+
+      - name: Run isolated Docker verification (all stages)
+        working-directory: challenge
+        run: |
+          docker version
+          python -m harness run --track exposure --repo ../submission --mode isolated --all --out ../harness-out
+
+      - name: Upload harness verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-isolated-report
+          path: harness-out
